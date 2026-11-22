@@ -10,12 +10,12 @@
       "supportsTablet": true
     },
     "android": {
-      "edgeToEdgeEnabled": true
+
     },
-    "newArchEnabled": true,
     "scheme": "postresya",
     "plugins": [
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-status-bar"
     ]
   }
 }

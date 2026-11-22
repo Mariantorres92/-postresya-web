@@ -33,7 +33,7 @@ const authError = code => ({
 }[code] || 'Ocurrió un error. Intentá de nuevo.');
 const fechaHora = ts => ts?.toDate ? ts.toDate().toLocaleString('es-SV') : '';
 
-// Botón de Google para el celular (Android/iOS). Usa expo-auth-session y luego le pasa el token a Firebase.
+// Google OAuth para builds de desarrollo (requiere redirección OAuth configurada por plataforma).
 function GoogleNativeButton({onError}) {
   const [request,response,promptAsync] = Google.useIdTokenAuthRequest({
     webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
@@ -42,18 +42,23 @@ function GoogleNativeButton({onError}) {
   });
   useEffect(()=>{
     if (response?.type==='success') {
-      const cred = GoogleAuthProvider.credential(response.params.id_token);
+      const idToken = response.params?.id_token || response.authentication?.idToken;
+      if (!idToken) { onError('Google no devolvió un token válido. Revisá los Client ID y el redirect URI.'); return; }
+      const cred = GoogleAuthProvider.credential(idToken);
       signInWithCredential(auth,cred).catch(e=>onError(authError(e.code)));
     } else if (response?.type==='error') onError('No se pudo iniciar sesión con Google.');
   },[response]);
   return <Btn title="Continuar con Google" variant="outline" disabled={!request} onPress={()=>promptAsync()}/>;
 }
 function GoogleButton({onError}) {
-  // En la web, Firebase abre la ventana de Google directamente (sin configuración extra).
+  // En web, Firebase abre la ventana de Google: requiere dominios autorizados en Firebase Auth.
   if (Platform.OS==='web') return <Btn title="Continuar con Google" variant="outline" onPress={()=>signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>onError(authError(e.code)))}/>;
-  // En el celular hacen falta los Client ID de Google en el archivo .env.
-  if (!process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID && !process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID)
-    return <Btn title="Continuar con Google" variant="outline" onPress={()=>onError('Google en el celular necesita un Client ID de Android. Probalo en la versión web (tecla w en Expo).')}/>;
+  // Google OAuth nativo requiere IDs de cliente y una development build de Expo.
+  const clientId = Platform.OS === 'ios'
+    ? process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID
+    : process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID;
+  if (!clientId)
+    return <Btn title="Continuar con Google" variant="outline" onPress={()=>onError('Para Google en iPhone/Android se necesita configurar un Client ID y usar una compilación de desarrollo. En Expo Go podés probar correo y contraseña; para Google podés utilizar la versión web.')}/>;
   return <GoogleNativeButton onError={onError}/>;
 }
 
@@ -94,7 +99,7 @@ export default function App() {
       const data = snap.data();
       setUser({uid:fbUser.uid,name:data.nombre,email:data.email,role:data.rol});
       setScreen(data.rol==='admin'?'admin':'home');
-    } catch (e) { setError('No se pudo cargar tu perfil.'); setScreen('welcome'); }
+    } catch (e) { setError('No se pudo cargar tu perfil en Firestore. Revisá las reglas /usuarios y la conexión.'); setScreen('welcome'); }
   }),[]);
 
   // 2) PEDIDOS EN TIEMPO REAL: el cliente escucha solo los suyos; la administradora escucha todos.
@@ -128,7 +133,13 @@ export default function App() {
       const cred = await createUserWithEmailAndPassword(auth,form.email.trim(),form.password);
       await updateProfile(cred.user,{displayName:form.name.trim()});
       // Todo usuario nuevo nace como "cliente". El rol admin se asigna a mano en la consola de Firebase.
-      await setDoc(doc(db,'usuarios',cred.user.uid),{nombre:form.name.trim(),email:form.email.trim(),rol:'cliente',creadoEn:serverTimestamp()},{merge:true});
+      const profileRef = doc(db,'usuarios',cred.user.uid);
+      const existing = await getDoc(profileRef);
+      if (existing.exists()) {
+        await updateDoc(profileRef, { nombre: form.name.trim() });
+      } else {
+        await setDoc(profileRef,{nombre:form.name.trim(),email:form.email.trim(),rol:'cliente',creadoEn:serverTimestamp()});
+      }
       setUser(u=>u?{...u,name:form.name.trim()}:u);
     } catch (e) { setError(authError(e.code)); }
     finally { setBusy(false); }

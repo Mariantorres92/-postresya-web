@@ -1,33 +1,81 @@
 rules_version = '2';
-// Reglas de seguridad de PostresYa (pegar en Firebase > Firestore Database > Reglas)
+// PostresYa · Etapa 3 · Avance 2
+// Colecciones usadas REALMENTE en Mobile/App.js: usuarios y pedidos.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function logueado() { return request.auth != null; }
-    function esAdmin() {
-      return logueado() &&
-        get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'admin';
+    function signedIn() { return request.auth != null; }
+    function myUid() { return request.auth.uid; }
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/usuarios/$(myUid()))
+        && get(/databases/$(database)/documents/usuarios/$(myUid())).data.rol == 'admin';
     }
-
-    // Perfil de cada usuario. Nadie puede darse el rol de admin a sí mismo.
+    function validProfile(uid) {
+      return signedIn()
+        && myUid() == uid
+        && request.resource.data.keys().hasOnly(['nombre', 'email', 'rol', 'creadoEn'])
+        && request.resource.data.keys().hasAll(['nombre', 'email', 'rol', 'creadoEn'])
+        && request.resource.data.rol == 'cliente'
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() >= 1
+        && request.resource.data.nombre.size() <= 100
+        && request.resource.data.creadoEn == request.time;
+    }
     match /usuarios/{uid} {
-      allow read: if logueado() && (request.auth.uid == uid || esAdmin());
-      allow create: if logueado() && request.auth.uid == uid
-                    && request.resource.data.rol == 'cliente';
-      allow update: if esAdmin()
-                    || (logueado() && request.auth.uid == uid
-                        && request.resource.data.rol == resource.data.rol);
+      allow get: if signedIn() && (myUid() == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if validProfile(uid);
+      // El usuario solo puede cambiar su nombre, NUNCA el rol.
+      allow update: if signedIn() && myUid() == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre'])
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() >= 1
+        && request.resource.data.nombre.size() <= 100;
       allow delete: if false;
     }
-
-    // Pedidos: el cliente crea y ve los suyos; la administradora ve todos y cambia el estado.
+    function validOrder() {
+      return signedIn()
+        && request.resource.data.keys().hasOnly([
+          'clienteId', 'clienteNombre', 'clienteEmail', 'product', 'emoji',
+          'size', 'delivery', 'notes', 'price', 'status', 'creadoEn', 'historial'
+        ])
+        && request.resource.data.keys().hasAll([
+          'clienteId', 'clienteNombre', 'clienteEmail', 'product', 'emoji',
+          'size', 'delivery', 'notes', 'price', 'status', 'creadoEn', 'historial'
+        ])
+        && request.resource.data.clienteId == myUid()
+        && request.resource.data.clienteEmail == request.auth.token.email
+        && request.resource.data.clienteNombre is string
+        && request.resource.data.clienteNombre.size() <= 100
+        && request.resource.data.product in [
+          'Pastel de Chocolate', 'Pastel Tres Leches', 'Cupcakes Vainilla', 'Cheesecake de Fresa'
+        ]
+        && request.resource.data.size in ['Pequeño', 'Mediano', 'Grande']
+        && request.resource.data.delivery is string
+        && request.resource.data.delivery.size() == 10
+        && request.resource.data.notes is string
+        && request.resource.data.notes.size() <= 200
+        && request.resource.data.emoji is string
+        && request.resource.data.price is number
+        && request.resource.data.price > 0
+        && request.resource.data.status == 'Pendiente'
+        && request.resource.data.creadoEn == request.time
+        && request.resource.data.historial is list
+        && request.resource.data.historial.size() == 1
+        && request.resource.data.historial[0].estado == 'Pendiente';
+    }
     match /pedidos/{id} {
-      allow read: if logueado() && (resource.data.clienteId == request.auth.uid || esAdmin());
-      allow create: if logueado()
-                    && request.resource.data.clienteId == request.auth.uid
-                    && request.resource.data.status == 'Pendiente'
-                    && request.resource.data.price is number
-                    && request.resource.data.price > 0;
-      allow update: if esAdmin();
+      allow get, list: if signedIn()
+        && (resource.data.clienteId == myUid() || isAdmin());
+      allow create: if validOrder();
+      // Administradores modifican SOLO estado e historial de seguimiento.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'historial'])
+        && request.resource.data.status in ['Pendiente', 'En preparación', 'Listo', 'Entregado']
+        && request.resource.data.historial is list
+        && request.resource.data.historial.size() == resource.data.historial.size() + 1
+        && request.resource.data.historial.hasAll(resource.data.historial);
       allow delete: if false;
     }
   }
